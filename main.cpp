@@ -162,6 +162,20 @@ int main()
 
 	while (true)
 	{
+		GpsLockPosition lock_position;
+		if (gps_take_new_lock_position(lock_position))
+		{
+			config.pos_lat_e7 = lock_position.lat_e7;
+			config.pos_lon_e7 = lock_position.lon_e7;
+			config.pos_alt_cm = lock_position.alt_mm / 10;
+			config.pos_valid = 1;
+			config_write_to_flash(config);
+			printf("Saved GPS lock position: lat=%ld lon=%ld alt=%ldcm\n",
+				static_cast<long>(config.pos_lat_e7),
+				static_cast<long>(config.pos_lon_e7),
+				static_cast<long>(config.pos_alt_cm));
+		}
+
 		ntp_client_tick(config);
 		sleep_ms(100);
 	}

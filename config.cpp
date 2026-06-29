@@ -52,6 +52,10 @@ void config_read_from_flash(Config &config)
 		config.brightness = 64;
 		memset(config.wifi_ssid, 0, sizeof(config.wifi_ssid));
 		memset(config.wifi_password, 0, sizeof(config.wifi_password));
+		config.pos_lat_e7 = 0;
+		config.pos_lon_e7 = 0;
+		config.pos_alt_cm = 0;
+		config.pos_valid = 0;
 	}
 }
 

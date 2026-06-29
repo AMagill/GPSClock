@@ -2,11 +2,22 @@
 #include "pico/stdlib.h"
 #include "hardware/uart.h"
 #include "time.hpp"
+#include <cstdint>
 #include <array>
 #include <string_view>
 
+struct GpsLockPosition
+{
+	int32_t lat_e7;
+	int32_t lon_e7;
+	int32_t alt_mm;
+};
+
 void gps_init_io(uart_inst_t* uart, uint baud, uint rx_pin, uint tx_pin);
 void gps_init_comms();
+void gps_init_time(Time_us utc_time, uint32_t accuracy_ns);
+void gps_init_position(int32_t lat_e7, int32_t lon_e7, int32_t alt_cm, uint32_t accuracy_cm);
 void gps_on_pps();
 uint64_t gps_get_clock_offset_us();
 uint32_t gps_get_time_accuracy_ns();
+bool gps_take_new_lock_position(GpsLockPosition& position);

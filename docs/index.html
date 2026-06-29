@@ -28,7 +28,7 @@
 		</div>
 
 		<div class="row">
-			<label for="timezone">Time zone</label>
+			<label for="timezone">Time zone (h)</label>
 			<input type="number" id="timezone" disabled>
 		</div>
 
@@ -45,6 +45,26 @@
 		<div class="row">
 			<label for="wifi-password">Wi-Fi password</label>
 			<input type="password" id="wifi-password" maxlength="64" disabled>
+		</div>
+
+		<div class="row">
+			<label for="pos-lat">Aiding lat (deg)</label>
+			<input type="number" id="pos-lat" step="0.0000001" min="-90" max="90" placeholder="deg" disabled>
+		</div>
+
+		<div class="row">
+			<label for="pos-lon">Aiding lon (deg)</label>
+			<input type="number" id="pos-lon" step="0.0000001" min="-180" max="180" placeholder="deg" disabled>
+		</div>
+
+		<div class="row">
+			<label for="pos-alt">Aiding alt (ft)</label>
+			<input type="number" id="pos-alt" step="0.1" placeholder="ft" disabled>
+		</div>
+
+		<div class="row">
+			<label for="pos-valid">Use aiding pos</label>
+			<input type="checkbox" id="pos-valid" disabled>
 		</div>
 
 		<div class="row">

@@ -6,7 +6,12 @@ class ClockConfig {
 		this._chBright   = null;
 		this._chWifiSsid = null;
 		this._chWifiPass = null;
+		this._chPosLat   = null;
+		this._chPosLon   = null;
+		this._chPosAlt   = null;
+		this._chPosValid = null;
 		this._supportsWifiConfig = false;
+		this._supportsPosConfig = false;
 		this._boundHandleChNotifyTime    = this._handleChNotifyTime.bind(this);
 		this._boundHandleChNotifyTimeAcc = this._handleChNotifyTimeAcc.bind(this);
 		this._boundHandleDisconnect      = this._handleDisconnect.bind(this);
@@ -49,6 +54,10 @@ class ClockConfig {
 		return this._supportsWifiConfig;
 	}
 
+	hasPositionConfig() {
+		return this._supportsPosConfig;
+	}
+
 	async connect() {
 		this._log('Requesting devices...');
 
@@ -76,9 +85,17 @@ class ClockConfig {
 		const chTimeAcc  = await service.getCharacteristic('00000006-b0a0-475d-a2f4-a32cd026a911');
 		this._chWifiSsid = await this._tryGetCharacteristic(service, '00000007-b0a0-475d-a2f4-a32cd026a911');
 		this._chWifiPass = await this._tryGetCharacteristic(service, '00000008-b0a0-475d-a2f4-a32cd026a911');
+		this._chPosLat   = await this._tryGetCharacteristic(service, '00000009-b0a0-475d-a2f4-a32cd026a911');
+		this._chPosLon   = await this._tryGetCharacteristic(service, '0000000a-b0a0-475d-a2f4-a32cd026a911');
+		this._chPosAlt   = await this._tryGetCharacteristic(service, '0000000b-b0a0-475d-a2f4-a32cd026a911');
+		this._chPosValid = await this._tryGetCharacteristic(service, '0000000c-b0a0-475d-a2f4-a32cd026a911');
 		this._supportsWifiConfig = !!(this._chWifiSsid && this._chWifiPass);
+		this._supportsPosConfig = !!(this._chPosLat && this._chPosLon && this._chPosAlt && this._chPosValid);
 		if (!this._supportsWifiConfig) {
 			this._log('Wi-Fi config characteristics not found on this firmware.');
+		}
+		if (!this._supportsPosConfig) {
+			this._log('Position config characteristics not found on this firmware.');
 		}
 
 		this._log('Retrieving values...');
@@ -93,6 +110,16 @@ class ClockConfig {
 			this._onGotValue('WifiSsid', wifiSsid);
 			const wifiPass = new TextDecoder().decode(await this._chWifiPass.readValue());
 			this._onGotValue('WifiPass', wifiPass);
+		}
+		if (this._supportsPosConfig) {
+			const posLat = (await this._chPosLat.readValue()).getInt32(0, true);
+			this._onGotValue('PosLatE7', posLat);
+			const posLon = (await this._chPosLon.readValue()).getInt32(0, true);
+			this._onGotValue('PosLonE7', posLon);
+			const posAlt = (await this._chPosAlt.readValue()).getInt32(0, true);
+			this._onGotValue('PosAltCm', posAlt);
+			const posValid = (await this._chPosValid.readValue()).getUint8(0);
+			this._onGotValue('PosValid', posValid);
 		}
 
 		this._log('Starting notifications...');
@@ -148,6 +175,34 @@ class ClockConfig {
 				return;
 			}
 			await this._chWifiPass.writeValue(new TextEncoder().encode(value));
+		} else if (name === 'PosLatE7') {
+			if (!this._supportsPosConfig) {
+				return;
+			}
+			const buf = new ArrayBuffer(4);
+			new DataView(buf).setInt32(0, value, true);
+			await this._chPosLat.writeValueWithoutResponse(buf);
+		} else if (name === 'PosLonE7') {
+			if (!this._supportsPosConfig) {
+				return;
+			}
+			const buf = new ArrayBuffer(4);
+			new DataView(buf).setInt32(0, value, true);
+			await this._chPosLon.writeValueWithoutResponse(buf);
+		} else if (name === 'PosAltCm') {
+			if (!this._supportsPosConfig) {
+				return;
+			}
+			const buf = new ArrayBuffer(4);
+			new DataView(buf).setInt32(0, value, true);
+			await this._chPosAlt.writeValueWithoutResponse(buf);
+		} else if (name === 'PosValid') {
+			if (!this._supportsPosConfig) {
+				return;
+			}
+			const buf = new ArrayBuffer(1);
+			new DataView(buf).setUint8(0, value ? 1 : 0);
+			await this._chPosValid.writeValueWithoutResponse(buf);
 		} else {
 			this._log('Unknown value!');
 		}

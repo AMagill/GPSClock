@@ -21,6 +21,10 @@
 #define CH_TIME_ACC      ATT_CHARACTERISTIC_00000006_B0A0_475D_A2F4_A32CD026A911_01_VALUE_HANDLE
 #define CH_WIFI_SSID     ATT_CHARACTERISTIC_00000007_B0A0_475D_A2F4_A32CD026A911_01_VALUE_HANDLE
 #define CH_WIFI_PASS     ATT_CHARACTERISTIC_00000008_B0A0_475D_A2F4_A32CD026A911_01_VALUE_HANDLE
+#define CH_POS_LAT       ATT_CHARACTERISTIC_00000009_B0A0_475D_A2F4_A32CD026A911_01_VALUE_HANDLE
+#define CH_POS_LON       ATT_CHARACTERISTIC_0000000A_B0A0_475D_A2F4_A32CD026A911_01_VALUE_HANDLE
+#define CH_POS_ALT       ATT_CHARACTERISTIC_0000000B_B0A0_475D_A2F4_A32CD026A911_01_VALUE_HANDLE
+#define CH_POS_VALID     ATT_CHARACTERISTIC_0000000C_B0A0_475D_A2F4_A32CD026A911_01_VALUE_HANDLE
 
 extern Config config;
 
@@ -134,6 +138,14 @@ static uint16_t att_read_callback(hci_con_handle_t connection_handle, uint16_t a
 			return att_read_callback_handle_blob((const uint8_t*)config.wifi_ssid, bounded_strlen(config.wifi_ssid, sizeof(config.wifi_ssid)), offset, buffer, buffer_size);
 		case CH_WIFI_PASS:
 			return att_read_callback_handle_blob((const uint8_t*)config.wifi_password, bounded_strlen(config.wifi_password, sizeof(config.wifi_password)), offset, buffer, buffer_size);
+		case CH_POS_LAT:
+			return att_read_callback_handle_little_endian_32(config.pos_lat_e7, offset, buffer, buffer_size);
+		case CH_POS_LON:
+			return att_read_callback_handle_little_endian_32(config.pos_lon_e7, offset, buffer, buffer_size);
+		case CH_POS_ALT:
+			return att_read_callback_handle_little_endian_32(config.pos_alt_cm, offset, buffer, buffer_size);
+		case CH_POS_VALID:
+			return att_read_callback_handle_byte(config.pos_valid, offset, buffer, buffer_size);
 		}
 
 		return 0;
@@ -174,6 +186,18 @@ static int att_write_callback(hci_con_handle_t connection_handle, uint16_t att_h
 			break;
 		case CH_WIFI_PASS:
 			write_string_value(config.wifi_password, sizeof(config.wifi_password), offset, buffer, buffer_size);
+			break;
+		case CH_POS_LAT:
+			config.pos_lat_e7 = little_endian_read_32(buffer, 0);
+			break;
+		case CH_POS_LON:
+			config.pos_lon_e7 = little_endian_read_32(buffer, 0);
+			break;
+		case CH_POS_ALT:
+			config.pos_alt_cm = little_endian_read_32(buffer, 0);
+			break;
+		case CH_POS_VALID:
+			config.pos_valid = buffer[0] ? 1 : 0;
 			break;
 		}
 

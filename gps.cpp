@@ -3,6 +3,7 @@
 #include <charconv>
 #include <chrono>
 #include <cstring>
+#include <span>
 
 static uart_inst_t* uart;
 static std::array<uint8_t, 32> rx_buf;  // Needs to be at least as big as the largest message we expect
@@ -12,6 +13,9 @@ static uint64_t     last_pps_time_us   = 0;
 static uint64_t     last_msg_time_us   = 0;
 static int          last_correction_us = 0;
 static uint32_t     time_accuracy         = 0xFFFFFFFF;
+static bool         gps_has_lock = false;
+static bool         new_lock_position_available = false;
+static GpsLockPosition lock_position = {0, 0, 0};
 
 static std::pair<uint8_t, uint8_t> ubx_checksum(std::span<uint8_t> data)
 {
@@ -100,6 +104,44 @@ static void handle_ubx(std::span<uint8_t> msg)
 		last_correction_us = clock_offset_us - old_offset;
 		printf("%+d\n", last_correction_us);
 	}
+	else if (cls == 0x01 && id == 0x07 && msg.size() >= 40)  // UBX-NAV-PVT
+	{
+		skip_bytes<uint32_t>(msg);  // iTOW
+		skip_bytes<uint16_t>(msg);  // year
+		skip_bytes<uint8_t>(msg);   // month
+		skip_bytes<uint8_t>(msg);   // day
+		skip_bytes<uint8_t>(msg);   // hour
+		skip_bytes<uint8_t>(msg);   // min
+		skip_bytes<uint8_t>(msg);   // sec
+		skip_bytes<uint8_t>(msg);   // valid
+		skip_bytes<uint32_t>(msg);  // tAcc
+		skip_bytes<int32_t>(msg);   // nano
+		uint8_t fix_type = read_bytes<uint8_t>(msg);
+		uint8_t flags = read_bytes<uint8_t>(msg);
+		skip_bytes<uint8_t>(msg);   // flags2
+		skip_bytes<uint8_t>(msg);   // numSV
+		int32_t lon = read_bytes<int32_t>(msg);
+		int32_t lat = read_bytes<int32_t>(msg);
+		skip_bytes<int32_t>(msg);   // height above ellipsoid
+		int32_t hmsl = read_bytes<int32_t>(msg);
+
+		bool fix_ok = (fix_type >= 3) && (flags & 0x01);
+		if (fix_ok)
+		{
+			if (!gps_has_lock)
+			{
+				lock_position.lat_e7 = lat;
+				lock_position.lon_e7 = lon;
+				lock_position.alt_mm = hmsl;
+				new_lock_position_available = true;
+			}
+			gps_has_lock = true;
+		}
+		else
+		{
+			gps_has_lock = false;
+		}
+	}
 }
 
 static void uart_rx_isr()
@@ -136,7 +178,7 @@ static void uart_rx_isr()
 	}
 }
 
-void gps_send_ubx(uint8_t cls, uint8_t id, std::initializer_list<uint8_t> payload)
+static void gps_send_ubx(uint8_t cls, uint8_t id, std::span<const uint8_t> payload)
 {
 	std::vector<uint8_t> buf;
 	buf.resize(8 + payload.size());
@@ -155,6 +197,11 @@ void gps_send_ubx(uint8_t cls, uint8_t id, std::initializer_list<uint8_t> payloa
 	buf[7 + payload.size()] = ck_b;
 
 	uart_write_blocking(uart, buf.data(), buf.size());
+}
+
+static void gps_send_ubx(uint8_t cls, uint8_t id, std::initializer_list<uint8_t> payload)
+{
+	gps_send_ubx(cls, id, std::span<const uint8_t>(payload.begin(), payload.size()));
 }
 
 void gps_init_io(uart_inst_t* uart, uint baud, uint rx_pin, uint tx_pin)
@@ -182,6 +229,7 @@ void gps_init_comms()
 	gps_send_ubx(0x06, 0x01, {0xF0, 0x04, 0x00});  // UBX-CFG-MSG: RMC off
 	gps_send_ubx(0x06, 0x01, {0xF0, 0x05, 0x00});  // UBX-CFG-MSG: VTG off
 	gps_send_ubx(0x06, 0x01, {0x01, 0x21, 0x01});  // UBX-CFG-MSG: UBX-NAV-TIMEUTC 1Hz
+	gps_send_ubx(0x06, 0x01, {0x01, 0x07, 0x01});  // UBX-CFG-MSG: UBX-NAV-PVT 1Hz
 #if 0
 	gps_send_ubx(0x06, 0x01, {0x01, 0x35, 0x01});  // UBX-CFG-MSG: UBX-NAV-SAT 1Hz  (Debug satellite info)
 	gps_send_ubx(0x06, 0x01, {0x01, 0x43, 0x01});  // UBX-CFG-MSG: UBX-NAV-SIG 1Hz  (Debug satellite signal)
@@ -225,24 +273,78 @@ void gps_on_pps()
 	last_pps_time_us = to_us_since_boot(get_absolute_time());
 }
 
-#if 0
-void gps_init_time()
+void gps_init_time(Time_us utc_time, uint32_t accuracy_ns)
 {
-	gps_send_ubx(0x13, 0x40, {                     // UBX-MGA-INI-TIME-UTC
-		0x10,                    // Message type
-		0x00,                    // Message version
-		0x00,                    // Don't use reference pulse
-		  18,                    // Leap seconds since 1980
-		0x07, 0xEA,              // Year (2026)
-		0x01,                    // Month (January)
-		0x01,                    // Day (1st)
-		0x00,                    // Hour (0)
-		0x00,                    // Minute (0)
-		0x00,                    // Second (0)
-		0x00,                    // bitfield0?
-		0x00, 0x00, 0x00, 0x00,  // Nanoseconds (0)
-		0x00, 0x00,              // Time accuracy seconds
-		0x00, 0x00, 0x00, 0x00,  // Time accuracy nanoseconds
-	});
+	using namespace std::chrono;
+	Time_Parts utc_parts = time_split(utc_time);
+	uint64_t epoch_us = utc_time.time_since_epoch().count();
+	uint32_t subsec_us = static_cast<uint32_t>(epoch_us % 1'000'000ull);
+	uint32_t subsec_ns = subsec_us * 1000u;
+
+	uint16_t acc_sec = static_cast<uint16_t>(accuracy_ns / 1'000'000'000u);
+	uint32_t acc_ns = accuracy_ns % 1'000'000'000u;
+
+	std::array<uint8_t, 22> payload = {
+		0x10,  // Type: UBX-MGA-INI-TIME_UTC
+		0x00,  // Version
+		0x00,  // Don't use reference pulse
+		18,    // Leap seconds since 1980
+		static_cast<uint8_t>(utc_parts.year & 0xFF),
+		static_cast<uint8_t>((utc_parts.year >> 8) & 0xFF),
+		static_cast<uint8_t>(utc_parts.month),
+		static_cast<uint8_t>(utc_parts.day),
+		static_cast<uint8_t>(utc_parts.hour),
+		static_cast<uint8_t>(utc_parts.minute),
+		static_cast<uint8_t>(utc_parts.second),
+		0x00,  // bitfield0
+		static_cast<uint8_t>(subsec_ns & 0xFF),
+		static_cast<uint8_t>((subsec_ns >> 8) & 0xFF),
+		static_cast<uint8_t>((subsec_ns >> 16) & 0xFF),
+		static_cast<uint8_t>((subsec_ns >> 24) & 0xFF),
+		static_cast<uint8_t>(acc_sec & 0xFF),
+		static_cast<uint8_t>((acc_sec >> 8) & 0xFF),
+		static_cast<uint8_t>(acc_ns & 0xFF),
+		static_cast<uint8_t>((acc_ns >> 8) & 0xFF),
+		static_cast<uint8_t>((acc_ns >> 16) & 0xFF),
+		static_cast<uint8_t>((acc_ns >> 24) & 0xFF),
+	};
+
+	gps_send_ubx(0x13, 0x40, payload);
 }
-#endif
+
+void gps_init_position(int32_t lat_e7, int32_t lon_e7, int32_t alt_cm, uint32_t accuracy_cm)
+{
+	std::array<uint8_t, 20> payload = {
+		0x01,  // Type: UBX-MGA-INI-POS_LLH
+		0x00,  // Version
+		0x00, 0x00,  // Reserved
+		static_cast<uint8_t>(lon_e7 & 0xFF),
+		static_cast<uint8_t>((lon_e7 >> 8) & 0xFF),
+		static_cast<uint8_t>((lon_e7 >> 16) & 0xFF),
+		static_cast<uint8_t>((lon_e7 >> 24) & 0xFF),
+		static_cast<uint8_t>(lat_e7 & 0xFF),
+		static_cast<uint8_t>((lat_e7 >> 8) & 0xFF),
+		static_cast<uint8_t>((lat_e7 >> 16) & 0xFF),
+		static_cast<uint8_t>((lat_e7 >> 24) & 0xFF),
+		static_cast<uint8_t>(alt_cm & 0xFF),
+		static_cast<uint8_t>((alt_cm >> 8) & 0xFF),
+		static_cast<uint8_t>((alt_cm >> 16) & 0xFF),
+		static_cast<uint8_t>((alt_cm >> 24) & 0xFF),
+		static_cast<uint8_t>(accuracy_cm & 0xFF),
+		static_cast<uint8_t>((accuracy_cm >> 8) & 0xFF),
+		static_cast<uint8_t>((accuracy_cm >> 16) & 0xFF),
+		static_cast<uint8_t>((accuracy_cm >> 24) & 0xFF),
+	};
+
+	gps_send_ubx(0x13, 0x40, payload);
+}
+
+bool gps_take_new_lock_position(GpsLockPosition& position)
+{
+	if (!new_lock_position_available)
+		return false;
+
+	position = lock_position;
+	new_lock_position_available = false;
+	return true;
+}

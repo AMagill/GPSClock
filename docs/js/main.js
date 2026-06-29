@@ -7,6 +7,8 @@ const labelTime        = document.getElementById('time');
 const labelTimeAcc     = document.getElementById('time-accuracy');
 const inputTimeZone    = document.getElementById('timezone');
 const inputBrightness  = document.getElementById('brightness');
+const inputWifiSsid    = document.getElementById('wifi-ssid');
+const inputWifiPass    = document.getElementById('wifi-password');
 const textAreaLog      = document.getElementById('log');
 
 buttonDisconnect.disabled = true;
@@ -38,6 +40,10 @@ config._onGotValue = function(name, value) {
 		inputTimeZone.value = value;
 	} else if (name === 'Brightness') {
 		inputBrightness.value = value;
+	} else if (name === 'WifiSsid') {
+		inputWifiSsid.value = value;
+	} else if (name === 'WifiPass') {
+		inputWifiPass.value = value;
 	}
 };
 
@@ -50,6 +56,8 @@ config._onDisconnected = function() {
 	inputTimeZone.disabled    = true;
 	inputTimeZone.value       = '';
 	inputBrightness.disabled  = true;
+	inputWifiSsid.disabled    = true;
+	inputWifiPass.disabled    = true;
 };
 
 buttonConnect.onclick = function(event) {
@@ -60,6 +68,13 @@ buttonConnect.onclick = function(event) {
 			buttonSave.disabled       = false;
 			inputTimeZone.disabled    = false;
 			inputBrightness.disabled  = false;
+			const wifiConfigSupported = config.hasWifiConfig();
+			inputWifiSsid.disabled = !wifiConfigSupported;
+			inputWifiPass.disabled = !wifiConfigSupported;
+			if (!wifiConfigSupported) {
+				inputWifiSsid.value = '';
+				inputWifiPass.value = '';
+			}
 		})
 		.catch((error) => {
 			config._log('Error: ' + error);
@@ -82,6 +97,14 @@ inputTimeZone.oninput = async function(event) {
 inputBrightness.oninput = async function(event) {
 	const brightness = Math.min(Math.max(inputBrightness.value, 0), 127);
 	await config.setValue('Brightness', brightness);
+}
+
+inputWifiSsid.onchange = async function(event) {
+	await config.setValue('WifiSsid', inputWifiSsid.value);
+}
+
+inputWifiPass.onchange = async function(event) {
+	await config.setValue('WifiPass', inputWifiPass.value);
 }
 
 buttonSave.onclick = function(event) {

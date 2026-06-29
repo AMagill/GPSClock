@@ -32,10 +32,18 @@ body {
 }
 
 input {
-    width: 4rem;
+    width: 100%;
     padding: 4px;
     border: 1px solid #000;
     border-radius: 4px;
+}
+
+#timezone {
+    max-width: 6rem;
+}
+
+#brightness {
+    max-width: 16rem;
 }
 
 button {

@@ -53,3 +53,9 @@ Flash
 =====
 https://www.makermatrix.com/blog/read-and-write-data-with-the-pi-pico-onboard-flash/
 https://kevinboone.me/picoflash.html
+
+
+GPS Ephemeris
+=============
+https://www.earthdata.nasa.gov/data/space-geodesy-techniques/gnss/data-products-holdings
+https://www.earthdata.nasa.gov/data/space-geodesy-techniques/gnss/broadcast-ephemeris-data-product

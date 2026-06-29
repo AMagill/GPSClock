@@ -139,19 +139,20 @@ static void uart_rx_isr()
 void gps_send_ubx(uint8_t cls, uint8_t id, std::initializer_list<uint8_t> payload)
 {
 	std::vector<uint8_t> buf;
-	buf.reserve(8 + payload.size());
-	buf.push_back(0xB5);
-	buf.push_back(0x62);
-	buf.push_back(cls);
-	buf.push_back(id);
+	buf.resize(8 + payload.size());
+	
+	buf[0] = 0xB5;
+	buf[1] = 0x62;
+	buf[2] = cls;
+	buf[3] = id;
 	uint16_t len = payload.size();
-	buf.push_back(len & 0xFF);
-	buf.push_back(len >> 8);
-	std::copy(payload.begin(), payload.end(), std::back_inserter(buf));
+	buf[4] = len & 0xFF;
+	buf[5] = len >> 8;
+	std::copy(payload.begin(), payload.end(), buf.begin() + 6);
 
 	auto [ck_a, ck_b] = ubx_checksum(std::span(buf.begin()+2, buf.end()));
-	buf.push_back(ck_a);
-	buf.push_back(ck_b);
+	buf[6 + payload.size()] = ck_a;
+	buf[7 + payload.size()] = ck_b;
 
 	uart_write_blocking(uart, buf.data(), buf.size());
 }
@@ -181,6 +182,10 @@ void gps_init_comms()
 	gps_send_ubx(0x06, 0x01, {0xF0, 0x04, 0x00});  // UBX-CFG-MSG: RMC off
 	gps_send_ubx(0x06, 0x01, {0xF0, 0x05, 0x00});  // UBX-CFG-MSG: VTG off
 	gps_send_ubx(0x06, 0x01, {0x01, 0x21, 0x01});  // UBX-CFG-MSG: UBX-NAV-TIMEUTC 1Hz
+#if 0
+	gps_send_ubx(0x06, 0x01, {0x01, 0x35, 0x01});  // UBX-CFG-MSG: UBX-NAV-SAT 1Hz  (Debug satellite info)
+	gps_send_ubx(0x06, 0x01, {0x01, 0x43, 0x01});  // UBX-CFG-MSG: UBX-NAV-SIG 1Hz  (Debug satellite signal)
+#endif
 	gps_send_ubx(0x06, 0x31, {                     // UBX-CFG-TP5:
 			0x00,        // TIMEPULSE                 0
 			0x01,        // Message version           1 
@@ -219,3 +224,25 @@ void gps_on_pps()
 {
 	last_pps_time_us = to_us_since_boot(get_absolute_time());
 }
+
+#if 0
+void gps_init_time()
+{
+	gps_send_ubx(0x13, 0x40, {                     // UBX-MGA-INI-TIME-UTC
+		0x10,                    // Message type
+		0x00,                    // Message version
+		0x00,                    // Don't use reference pulse
+		  18,                    // Leap seconds since 1980
+		0x07, 0xEA,              // Year (2026)
+		0x01,                    // Month (January)
+		0x01,                    // Day (1st)
+		0x00,                    // Hour (0)
+		0x00,                    // Minute (0)
+		0x00,                    // Second (0)
+		0x00,                    // bitfield0?
+		0x00, 0x00, 0x00, 0x00,  // Nanoseconds (0)
+		0x00, 0x00,              // Time accuracy seconds
+		0x00, 0x00, 0x00, 0x00,  // Time accuracy nanoseconds
+	});
+}
+#endif

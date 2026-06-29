@@ -6,6 +6,7 @@
 #include "display.hpp"
 #include "ble.hpp"
 #include "config.hpp"
+#include "ntp_client.hpp"
 #include "time.hpp"
 
 #define GPS_PPS_PIN 3
@@ -39,6 +40,13 @@ int64_t do_every_ms(alarm_id_t id, void *user_data)
 	// Get the time from GPS
 	uint64_t clock_offset_us = gps_get_clock_offset_us();
 	uint32_t time_acc = gps_get_time_accuracy_ns();
+
+	// Failing that, get it from NTP
+	if (clock_offset_us == 0)
+	{
+		clock_offset_us = ntp_get_clock_offset_us();
+		time_acc = ntp_get_time_accuracy_ns();
+	}
 
 	using namespace std::chrono;
 	uint64_t hw_time = to_us_since_boot(get_absolute_time());
@@ -120,6 +128,7 @@ int main()
 	// This can take almost a second!
 	ble_init();
 	ble_set_command_cb(ble_command);
+	ntp_client_init();
 
 	// Send init commands to GPS now that it's had plenty of time to start up
 	gps_init_comms();
@@ -153,6 +162,7 @@ int main()
 
 	while (true)
 	{
-		sleep_ms(1000);
+		ntp_client_tick(config);
+		sleep_ms(100);
 	}
 }

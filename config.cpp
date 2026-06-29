@@ -50,6 +50,8 @@ void config_read_from_flash(Config &config)
 		// Default values
 		config.time_zone  = 0;
 		config.brightness = 64;
+		memset(config.wifi_ssid, 0, sizeof(config.wifi_ssid));
+		memset(config.wifi_password, 0, sizeof(config.wifi_password));
 	}
 }
 

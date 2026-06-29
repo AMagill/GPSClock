@@ -4,6 +4,9 @@ class ClockConfig {
 		this._chCommand  = null;
 		this._chTimeZone = null;
 		this._chBright   = null;
+		this._chWifiSsid = null;
+		this._chWifiPass = null;
+		this._supportsWifiConfig = false;
 		this._boundHandleChNotifyTime    = this._handleChNotifyTime.bind(this);
 		this._boundHandleChNotifyTimeAcc = this._handleChNotifyTimeAcc.bind(this);
 		this._boundHandleDisconnect      = this._handleDisconnect.bind(this);
@@ -34,6 +37,18 @@ class ClockConfig {
 		this._onDisconnected();
 	}
 
+	async _tryGetCharacteristic(service, uuid) {
+		try {
+			return await service.getCharacteristic(uuid);
+		} catch (error) {
+			return null;
+		}
+	}
+
+	hasWifiConfig() {
+		return this._supportsWifiConfig;
+	}
+
 	async connect() {
 		this._log('Requesting devices...');
 
@@ -59,6 +74,12 @@ class ClockConfig {
 		this._chTimeZone = await service.getCharacteristic('00000004-b0a0-475d-a2f4-a32cd026a911');
 		this._chBright   = await service.getCharacteristic('00000005-b0a0-475d-a2f4-a32cd026a911');
 		const chTimeAcc  = await service.getCharacteristic('00000006-b0a0-475d-a2f4-a32cd026a911');
+		this._chWifiSsid = await this._tryGetCharacteristic(service, '00000007-b0a0-475d-a2f4-a32cd026a911');
+		this._chWifiPass = await this._tryGetCharacteristic(service, '00000008-b0a0-475d-a2f4-a32cd026a911');
+		this._supportsWifiConfig = !!(this._chWifiSsid && this._chWifiPass);
+		if (!this._supportsWifiConfig) {
+			this._log('Wi-Fi config characteristics not found on this firmware.');
+		}
 
 		this._log('Retrieving values...');
 		const time       = new TextDecoder().decode(await chTime.readValue());
@@ -67,6 +88,12 @@ class ClockConfig {
 		this._onGotValue('TimeZone', timeZone);
 		const brightness = (await this._chBright  .readValue()).getInt8(0);
 		this._onGotValue('Brightness', brightness);
+		if (this._supportsWifiConfig) {
+			const wifiSsid = new TextDecoder().decode(await this._chWifiSsid.readValue());
+			this._onGotValue('WifiSsid', wifiSsid);
+			const wifiPass = new TextDecoder().decode(await this._chWifiPass.readValue());
+			this._onGotValue('WifiPass', wifiPass);
+		}
 
 		this._log('Starting notifications...');
 		await chTime.startNotifications();
@@ -105,12 +132,22 @@ class ClockConfig {
 		this._log('Setting ' + name + ' to ' + value);
 		if (name === 'TimeZone') {
 			const buf = new ArrayBuffer(4);
-			new DataView(buf).setUint32(0, value, true);
+			new DataView(buf).setInt32(0, value, true);
 			await this._chTimeZone.writeValueWithoutResponse(buf);
 		} else if (name === 'Brightness') {
 			const buf = new ArrayBuffer(1);
 			new DataView(buf).setInt8(0, value);
 			await this._chBright.writeValueWithoutResponse(buf);
+		} else if (name === 'WifiSsid') {
+			if (!this._supportsWifiConfig) {
+				return;
+			}
+			await this._chWifiSsid.writeValue(new TextEncoder().encode(value));
+		} else if (name === 'WifiPass') {
+			if (!this._supportsWifiConfig) {
+				return;
+			}
+			await this._chWifiPass.writeValue(new TextEncoder().encode(value));
 		} else {
 			this._log('Unknown value!');
 		}

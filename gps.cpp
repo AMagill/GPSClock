@@ -348,3 +348,13 @@ bool gps_take_new_lock_position(GpsLockPosition& position)
 	new_lock_position_available = false;
 	return true;
 }
+
+bool gps_has_fix()
+{
+	return gps_has_lock;
+}
+
+void gps_send_ephemeris(std::span<const uint8_t> mga_gps_eph)
+{
+	gps_send_ubx(0x13, 0x00, mga_gps_eph);  // UBX-MGA-GPS-EPH
+}

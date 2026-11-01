@@ -4,6 +4,7 @@
 #include "time.hpp"
 #include <cstdint>
 #include <array>
+#include <span>
 #include <string_view>
 
 struct GpsLockPosition
@@ -21,3 +22,5 @@ void gps_on_pps();
 uint64_t gps_get_clock_offset_us();
 uint32_t gps_get_time_accuracy_ns();
 bool gps_take_new_lock_position(GpsLockPosition& position);
+bool gps_has_fix();
+void gps_send_ephemeris(std::span<const uint8_t> mga_gps_eph);

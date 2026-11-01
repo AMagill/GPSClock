@@ -1,5 +1,6 @@
 #include "ntp_client.hpp"
 #include "gps.hpp"
+#include "wifi.hpp"
 
 #include "pico/stdlib.h"
 #include "pico/cyw43_arch.h"
@@ -19,20 +20,16 @@ namespace
 constexpr const char* kNtpServer = "pool.ntp.org";
 constexpr uint16_t kNtpPort = 123;
 constexpr uint32_t kNtpDelta = 2208988800u;  // Seconds between 1900 and 1970
-constexpr uint32_t kWifiRetryMs = 15000;
 constexpr uint32_t kNtpRetryMs = 10000;
 constexpr uint32_t kNtpPollMs = 30 * 60 * 1000;
 constexpr uint32_t kNtpRequestTimeoutMs = 5000;
 
-bool sta_mode_enabled = false;
-bool wifi_connected = false;
 bool request_in_flight = false;
 bool gps_seeded_for_outage = false;
 int32_t aid_pos_lat_e7 = 0;
 int32_t aid_pos_lon_e7 = 0;
 int32_t aid_pos_alt_cm = 0;
 uint8_t aid_pos_valid = 0;
-absolute_time_t next_wifi_attempt;
 absolute_time_t next_ntp_attempt;
 absolute_time_t ntp_request_deadline;
 
@@ -53,16 +50,9 @@ void schedule_ntp_retry(uint32_t delay_ms)
     next_ntp_attempt = delayed_by_ms(get_absolute_time(), delay_ms);
 }
 
-void disable_sta_mode()
+void release_wifi()
 {
-    if (!sta_mode_enabled)
-    {
-        return;
-    }
-
-    cyw43_arch_disable_sta_mode();
-    sta_mode_enabled = false;
-    wifi_connected = false;
+    wifi_release(WIFI_USER_NTP);
     request_in_flight = false;
 }
 
@@ -176,7 +166,6 @@ void ntp_recv(void* arg, udp_pcb* pcb, pbuf* p, const ip_addr_t* addr, u16_t por
         printf("NTP sync successful\n");
         request_in_flight = false;
         next_ntp_attempt = delayed_by_ms(get_absolute_time(), kNtpPollMs);
-        disable_sta_mode();
     }
     else
     {
@@ -188,11 +177,8 @@ void ntp_recv(void* arg, udp_pcb* pcb, pbuf* p, const ip_addr_t* addr, u16_t por
 
 void ntp_client_init()
 {
-    next_wifi_attempt = get_absolute_time();
     next_ntp_attempt = get_absolute_time();
     ntp_request_deadline = delayed_by_ms(get_absolute_time(), kNtpRequestTimeoutMs);
-    sta_mode_enabled = false;
-    wifi_connected = false;
     request_in_flight = false;
     gps_seeded_for_outage = false;
 
@@ -220,13 +206,13 @@ void ntp_client_tick(const Config& config)
     {
         // GPS has valid UTC again. Stop using Wi-Fi/NTP until the next outage.
         gps_seeded_for_outage = false;
-        disable_sta_mode();
+        release_wifi();
         return;
     }
 
     if (config.wifi_ssid[0] == '\0')
     {
-        disable_sta_mode();
+        release_wifi();
         schedule_ntp_retry(kNtpRetryMs);
         return;
     }
@@ -242,36 +228,11 @@ void ntp_client_tick(const Config& config)
     if (!ntp_due)
     {
         // Keep Wi-Fi down between NTP refreshes to minimize power and airtime.
-        disable_sta_mode();
+        release_wifi();
         return;
     }
 
-    if (!sta_mode_enabled)
-    {
-        cyw43_arch_enable_sta_mode();
-        sta_mode_enabled = true;
-        next_wifi_attempt = get_absolute_time();
-    }
-
-    if (!wifi_connected && is_time_ready(next_wifi_attempt))
-    {
-        const uint32_t auth = (config.wifi_password[0] == '\0') ? CYW43_AUTH_OPEN : CYW43_AUTH_WPA2_AES_PSK;
-        printf("Connecting Wi-Fi SSID '%s'...\n", config.wifi_ssid);
-        int err = cyw43_arch_wifi_connect_timeout_ms(config.wifi_ssid, config.wifi_password, auth, 15000);
-        if (err == 0)
-        {
-            printf("Wi-Fi connected\n");
-            wifi_connected = true;
-        }
-        else
-        {
-            printf("Wi-Fi connect failed: %d\n", err);
-            next_wifi_attempt = delayed_by_ms(get_absolute_time(), kWifiRetryMs);
-            return;
-        }
-    }
-
-    if (!wifi_connected)
+    if (!wifi_acquire(config, WIFI_USER_NTP))
     {
         return;
     }

@@ -45,6 +45,8 @@ target_sources(GPSClock PRIVATE
   ble.cpp
   config.cpp
   ntp_client.cpp
+  ephemeris.cpp
+  wifi.cpp
   time.cpp
 )
 

@@ -7,6 +7,7 @@
 #include "ble.hpp"
 #include "config.hpp"
 #include "ntp_client.hpp"
+#include "ephemeris.hpp"
 #include "time.hpp"
 
 #define GPS_PPS_PIN 3
@@ -177,6 +178,7 @@ int main()
 		}
 
 		ntp_client_tick(config);
+		ephemeris_tick(config);
 		sleep_ms(100);
 	}
 }

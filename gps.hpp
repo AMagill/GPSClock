@@ -16,6 +16,8 @@ struct GpsLockPosition
 
 void gps_init_io(uart_inst_t* uart, uint baud, uint rx_pin, uint tx_pin);
 void gps_init_comms();
+// Bridges the host UART to the GPS for u-center, and sends log output there as UBX-INF-DEBUG
+void gps_init_host_port(uart_inst_t* host_uart);
 void gps_init_time(Time_us utc_time, uint32_t accuracy_ns);
 void gps_init_position(int32_t lat_e7, int32_t lon_e7, int32_t alt_cm, uint32_t accuracy_cm);
 void gps_on_pps();

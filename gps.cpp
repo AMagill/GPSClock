@@ -1,13 +1,110 @@
 #include "gps.hpp"
 #include "hardware/uart.h"
+#include "hardware/sync.h"
+#include "pico/stdio_uart.h"
+#include "pico/stdio/driver.h"
 #include <charconv>
 #include <chrono>
 #include <cstring>
 #include <span>
 
+// Queue of whole frames going out a UART, fed to it by interrupt
+class TxQueue
+{
+public:
+	uart_inst_t* uart = nullptr;
+
+	// All or nothing, so frames never interleave.  Safe from any context.
+	bool try_push(std::span<const uint8_t> frame)
+	{
+		uint32_t ints = save_and_disable_interrupts();
+		bool fits = frame.size() <= free();
+		if (fits)
+		{
+			for (uint8_t b : frame)
+			{
+				buf[head] = b;
+				head = (head + 1) & mask;
+			}
+			pump();
+		}
+		restore_interrupts(ints);
+		return fits;
+	}
+
+	// Move queued bytes into the UART FIFO.  Call from the UART's IRQ, or with interrupts disabled.
+	void pump()
+	{
+		while (tail != head && uart_is_writable(uart))
+		{
+			uart_putc_raw(uart, buf[tail]);
+			tail = (tail + 1) & mask;
+		}
+		// The TX interrupt fires as the FIFO drains, so only ask for it while there's more to send
+		uart_set_irqs_enabled(uart, true, tail != head);
+	}
+
+private:
+	static constexpr uint size = 4096;  // Must be a power of two
+	static constexpr uint mask = size - 1;
+	std::array<uint8_t, size> buf;
+	volatile uint head = 0;  // Next byte to write
+	volatile uint tail = 0;  // Next byte to send
+
+	uint free() const { return (tail - head - 1) & mask; }
+};
+
+// Picks whole UBX frames and NMEA sentences out of a byte stream
+class Framer
+{
+public:
+	// Returns the frame that b completes, if any.  Valid until the next call.
+	std::span<uint8_t> feed(uint8_t b)
+	{
+		if (pos == 0 && b != 0xB5 && b != '$')
+			return {};
+		if (pos == 1 && buf[0] == 0xB5 && b != 0x62)
+		{
+			pos = 0;
+			return {};
+		}
+		buf[pos++] = b;
+
+		size_t frame_len = 0;
+		if (buf[0] == '$')
+		{
+			if (b == '\n')
+				frame_len = pos;
+			else if (pos >= max_nmea)
+				pos = 0;  // Not really NMEA
+		}
+		else if (pos >= 6)
+		{
+			size_t ubx_len = (buf[4] | (buf[5] << 8)) + 8;
+			if (ubx_len > buf.size())
+				pos = 0;  // Too big for us, or not really UBX
+			else if (pos == ubx_len)
+				frame_len = pos;
+		}
+
+		if (frame_len == 0)
+			return {};
+		pos = 0;
+		return std::span(buf.data(), frame_len);
+	}
+
+private:
+	static constexpr size_t max_nmea = 128;
+	std::array<uint8_t, 1024> buf;
+	size_t pos = 0;
+};
+
 static uart_inst_t* uart;
-static std::array<uint8_t, 32> rx_buf;  // Needs to be at least as big as the largest message we expect
-static uint         rx_buf_pos         = rx_buf.size();  // Start in overrun state
+static uart_inst_t* host_uart = nullptr;
+static TxQueue      gps_tx;   // To the GPS
+static TxQueue      host_tx;  // To the host, e.g. u-center
+static Framer       gps_rx;
+static Framer       host_rx;
 static uint64_t     clock_offset_us    = 0;
 static uint64_t     last_pps_time_us   = 0;
 static uint64_t     last_msg_time_us   = 0;
@@ -144,60 +241,82 @@ static void handle_ubx(std::span<uint8_t> msg)
 	}
 }
 
-static void uart_rx_isr()
+static void gps_uart_isr()
 {
 	while (uart_is_readable(uart))
 	{
-		char ch = uart_getc(uart);
-		
-		// We only care about UBX messages. They start with 0xB5, 0x62.
-		// Use rx_buf_pos as a sort of state machine, invalidating when the frame looks bad.
-		if (rx_buf_pos == 0 && ch != 0xB5)
-				continue;
-		if (rx_buf_pos == 1 && ch != 0x62)
-		{
-			rx_buf_pos = 0;
+		auto frame = gps_rx.feed(uart_getc(uart));
+		if (frame.empty())
 			continue;
-		}
-		if (rx_buf_pos >= rx_buf.size())
-		{	// We've overrun the buffer.  Start over.
-			rx_buf_pos = 0;
-			continue;
-		}
-
-		rx_buf[rx_buf_pos++] = ch;
-		if (rx_buf_pos > 6)
-		{	// We have enough to check the length
-			uint16_t len = rx_buf[4] | (rx_buf[5] << 8);
-			if (rx_buf_pos == len + 8)
-			{	// We have a complete message
-				handle_ubx(std::span(rx_buf.data()+2, len+6));
-				rx_buf_pos = 0;
-			}
-		}
+		if (frame[0] == 0xB5)
+			handle_ubx(frame.subspan(2));
+		if (host_uart)
+			host_tx.try_push(frame);  // Dropped if the host is backed up
 	}
+	gps_tx.pump();
+}
+
+static void host_uart_isr()
+{
+	while (uart_is_readable(host_uart))
+	{
+		auto frame = host_rx.feed(uart_getc(host_uart));
+		if (!frame.empty())
+			gps_tx.try_push(frame);  // Dropped if the host outruns the GPS
+	}
+	host_tx.pump();
+}
+
+// Frames a UBX message into out, which needs room for 8 bytes more than the payload
+static std::span<uint8_t> ubx_frame(uint8_t cls, uint8_t id, std::span<const uint8_t> payload, std::span<uint8_t> out)
+{
+	out[0] = 0xB5;
+	out[1] = 0x62;
+	out[2] = cls;
+	out[3] = id;
+	uint16_t len = payload.size();
+	out[4] = len & 0xFF;
+	out[5] = len >> 8;
+	std::copy(payload.begin(), payload.end(), out.begin() + 6);
+
+	auto [ck_a, ck_b] = ubx_checksum(out.subspan(2, 4 + payload.size()));
+	out[6 + payload.size()] = ck_a;
+	out[7 + payload.size()] = ck_b;
+	return out.subspan(0, 8 + payload.size());
 }
 
 static void gps_send_ubx(uint8_t cls, uint8_t id, std::span<const uint8_t> payload)
 {
-	std::vector<uint8_t> buf;
-	buf.resize(8 + payload.size());
-	
-	buf[0] = 0xB5;
-	buf[1] = 0x62;
-	buf[2] = cls;
-	buf[3] = id;
-	uint16_t len = payload.size();
-	buf[4] = len & 0xFF;
-	buf[5] = len >> 8;
-	std::copy(payload.begin(), payload.end(), buf.begin() + 6);
+	std::vector<uint8_t> buf(8 + payload.size());
+	auto frame = ubx_frame(cls, id, payload, buf);
 
-	auto [ck_a, ck_b] = ubx_checksum(std::span(buf.begin()+2, buf.end()));
-	buf[6 + payload.size()] = ck_a;
-	buf[7 + payload.size()] = ck_b;
-
-	uart_write_blocking(uart, buf.data(), buf.size());
+	// This may be called from the lwIP background IRQ, which the UART IRQ outranks, so it's OK to wait
+	while (!gps_tx.try_push(frame))
+		tight_loop_contents();
 }
+
+// stdio driver that wraps each line of log output in UBX-INF-DEBUG, so it can share the port with GPS traffic
+static void host_out_chars(const char* buf, int len)
+{
+	static std::array<uint8_t, 120> line;
+	static size_t line_len = 0;
+	static std::array<uint8_t, line.size() + 8> frame_buf;
+
+	uint32_t ints = save_and_disable_interrupts();
+	for (int i = 0; i < len; i++)
+	{
+		if (buf[i] != '\n' && buf[i] != '\r')
+			line[line_len++] = buf[i];
+		if ((buf[i] == '\n' || line_len == line.size()) && line_len > 0)
+		{
+			host_tx.try_push(ubx_frame(0x04, 0x04, std::span(line.data(), line_len), frame_buf));
+			line_len = 0;
+		}
+	}
+	restore_interrupts(ints);
+}
+
+static stdio_driver_t host_stdio = { .out_chars = host_out_chars };
 
 static void gps_send_ubx(uint8_t cls, uint8_t id, std::initializer_list<uint8_t> payload)
 {
@@ -208,6 +327,7 @@ void gps_init_io(uart_inst_t* uart, uint baud, uint rx_pin, uint tx_pin)
 {
 	// Set up the GPS UART
 	::uart = uart;
+	gps_tx.uart = uart;
 	uart_init(uart, baud);
 	gpio_set_function(rx_pin, GPIO_FUNC_UART);
 	gpio_set_function(tx_pin, GPIO_FUNC_UART);
@@ -215,9 +335,22 @@ void gps_init_io(uart_inst_t* uart, uint baud, uint rx_pin, uint tx_pin)
 	uart_set_format(uart, 8, 1, UART_PARITY_NONE);
 	
 	uint gps_uart_irq = UART_IRQ_NUM(uart);
-	irq_set_exclusive_handler(gps_uart_irq, uart_rx_isr);
+	irq_set_exclusive_handler(gps_uart_irq, gps_uart_isr);
 	irq_set_enabled(gps_uart_irq, true);
 	uart_set_irq_enables(uart, true, false);
+}
+
+void gps_init_host_port(uart_inst_t* host_uart)
+{
+	host_tx.uart = host_uart;  // Before host_uart, which enables forwarding
+	::host_uart = host_uart;
+	stdio_set_driver_enabled(&stdio_uart, false);
+	stdio_set_driver_enabled(&host_stdio, true);
+
+	uint host_uart_irq = UART_IRQ_NUM(host_uart);
+	irq_set_exclusive_handler(host_uart_irq, host_uart_isr);
+	irq_set_enabled(host_uart_irq, true);
+	uart_set_irqs_enabled(host_uart, true, false);
 }
 
 void gps_init_comms()
@@ -284,7 +417,7 @@ void gps_init_time(Time_us utc_time, uint32_t accuracy_ns)
 	uint16_t acc_sec = static_cast<uint16_t>(accuracy_ns / 1'000'000'000u);
 	uint32_t acc_ns = accuracy_ns % 1'000'000'000u;
 
-	std::array<uint8_t, 22> payload = {
+	std::array<uint8_t, 24> payload = {
 		0x10,  // Type: UBX-MGA-INI-TIME_UTC
 		0x00,  // Version
 		0x00,  // Don't use reference pulse
@@ -303,6 +436,7 @@ void gps_init_time(Time_us utc_time, uint32_t accuracy_ns)
 		static_cast<uint8_t>((subsec_ns >> 24) & 0xFF),
 		static_cast<uint8_t>(acc_sec & 0xFF),
 		static_cast<uint8_t>((acc_sec >> 8) & 0xFF),
+		0x00, 0x00,  // Reserved
 		static_cast<uint8_t>(acc_ns & 0xFF),
 		static_cast<uint8_t>((acc_ns >> 8) & 0xFF),
 		static_cast<uint8_t>((acc_ns >> 16) & 0xFF),
@@ -318,14 +452,14 @@ void gps_init_position(int32_t lat_e7, int32_t lon_e7, int32_t alt_cm, uint32_t 
 		0x01,  // Type: UBX-MGA-INI-POS_LLH
 		0x00,  // Version
 		0x00, 0x00,  // Reserved
-		static_cast<uint8_t>(lon_e7 & 0xFF),
-		static_cast<uint8_t>((lon_e7 >> 8) & 0xFF),
-		static_cast<uint8_t>((lon_e7 >> 16) & 0xFF),
-		static_cast<uint8_t>((lon_e7 >> 24) & 0xFF),
 		static_cast<uint8_t>(lat_e7 & 0xFF),
 		static_cast<uint8_t>((lat_e7 >> 8) & 0xFF),
 		static_cast<uint8_t>((lat_e7 >> 16) & 0xFF),
 		static_cast<uint8_t>((lat_e7 >> 24) & 0xFF),
+		static_cast<uint8_t>(lon_e7 & 0xFF),
+		static_cast<uint8_t>((lon_e7 >> 8) & 0xFF),
+		static_cast<uint8_t>((lon_e7 >> 16) & 0xFF),
+		static_cast<uint8_t>((lon_e7 >> 24) & 0xFF),
 		static_cast<uint8_t>(alt_cm & 0xFF),
 		static_cast<uint8_t>((alt_cm >> 8) & 0xFF),
 		static_cast<uint8_t>((alt_cm >> 16) & 0xFF),

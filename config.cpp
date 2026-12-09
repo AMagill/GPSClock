@@ -91,6 +91,9 @@ void config_write_to_flash(const Config &config)
 {	
 	auto [ipage, irecord] = find_empty_slot();
 
+	// No interrupts during flashing, since their code runs from flash
+	uint32_t ints = save_and_disable_interrupts();
+
 	// If we didn't find an empty slot, erase the whole sector.
 	// This just resets all bits to one.  Programming turns them to zero.
 	if (ipage == -1)
@@ -99,9 +102,6 @@ void config_write_to_flash(const Config &config)
 		ipage = 0;
 		irecord = 0;
 	}
-	
-	// No interrupts during flashing
-	uint32_t ints = save_and_disable_interrupts();
 
 	// Write the record.  We have to write a whole page at a time,
 	// but only the zero bits will have any effect.  So we can just

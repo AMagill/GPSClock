@@ -117,6 +117,7 @@ int main()
 
 	// Do early to keep TX glitch small
 	gps_init_io(uart1, 9600, 5, 4);
+	gps_init_host_port(uart_default);  // The stdio UART
 
 	// Get the screen blanked
 	disp_init(pio0, 11, 10, 9);

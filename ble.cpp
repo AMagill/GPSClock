@@ -16,7 +16,7 @@
 #define CH_COMMAND       ATT_CHARACTERISTIC_00000002_B0A0_475D_A2F4_A32CD026A911_01_VALUE_HANDLE
 #define CH_TIME          ATT_CHARACTERISTIC_00000003_B0A0_475D_A2F4_A32CD026A911_01_VALUE_HANDLE
 #define CH_TIME_CFG      ATT_CHARACTERISTIC_00000003_B0A0_475D_A2F4_A32CD026A911_01_CLIENT_CONFIGURATION_HANDLE
-#define CH_TIME_ZONE     ATT_CHARACTERISTIC_00000004_B0A0_475D_A2F4_A32CD026A911_01_VALUE_HANDLE
+#define CH_TIME_ZONE     ATT_CHARACTERISTIC_0000000D_B0A0_475D_A2F4_A32CD026A911_01_VALUE_HANDLE
 #define CH_BRIGHT        ATT_CHARACTERISTIC_00000005_B0A0_475D_A2F4_A32CD026A911_01_VALUE_HANDLE
 #define CH_TIME_ACC      ATT_CHARACTERISTIC_00000006_B0A0_475D_A2F4_A32CD026A911_01_VALUE_HANDLE
 
@@ -99,7 +99,7 @@ static uint16_t att_read_callback(hci_con_handle_t connection_handle, uint16_t a
 		case CH_TIME_CFG:
 			return att_read_callback_handle_little_endian_16(time_client_config, offset, buffer, buffer_size);
 		case CH_TIME_ZONE:
-			return att_read_callback_handle_little_endian_32(config.time_zone, offset, buffer, buffer_size);
+			return att_read_callback_handle_blob((const uint8_t*)&config.time_zone, sizeof(config.time_zone), offset, buffer, buffer_size);
 		case CH_BRIGHT:
 			return att_read_callback_handle_byte(config.brightness, offset, buffer, buffer_size);
 		}
@@ -132,8 +132,16 @@ static int att_write_callback(hci_con_handle_t connection_handle, uint16_t att_h
 			con_handle = connection_handle;
 			break;
 		case CH_TIME_ZONE:
-			config.time_zone = little_endian_read_32(buffer, 0);
+		{
+			if (offset != 0 || buffer_size != sizeof(TimeZone))
+				return ATT_ERROR_INVALID_ATTRIBUTE_VALUE_LENGTH;
+			TimeZone tz;
+			memcpy(&tz, buffer, sizeof(tz));
+			if (!time_zone_valid(tz))
+				return ATT_ERROR_VALUE_NOT_ALLOWED;
+			config.time_zone = tz;
 			break;
+		}
 		case CH_BRIGHT:
 			config.brightness = buffer[0];
 			break;

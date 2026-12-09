@@ -48,7 +48,7 @@ void config_read_from_flash(Config &config)
 	else
 	{
 		// Default values
-		config.time_zone  = 0;
+		config.time_zone  = {0, 0, {3, 2, 0, 0, 2 * 60}, {11, 1, 0, 0, 2 * 60}};  // UTC; DST rules unused
 		config.brightness = 64;
 	}
 }

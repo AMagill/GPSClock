@@ -1,11 +1,12 @@
 #pragma once
 #include <cstdint>
+#include "time.hpp"
 
 struct Config
 {
-	static const uint32_t magic = 0x9d2c51e6;  // Random
+	static const uint32_t magic = 0x6e1b84d3;  // Random
 	// If you change this struct, you must also change the magic!
-	int32_t time_zone;
+	TimeZone time_zone;
 	uint8_t brightness;
 };
 

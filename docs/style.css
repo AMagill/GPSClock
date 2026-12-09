@@ -1,5 +1,5 @@
 .container {
-    max-width: 400px;
+    max-width: 480px;
     margin: 2rem auto;
 }
 
@@ -38,8 +38,31 @@ input {
     border-radius: 4px;
 }
 
-#timezone {
+#tz-offset,
+#dst-amount {
     max-width: 6rem;
+}
+
+button#tz-detect {
+    width: auto;
+}
+
+.row.dst-rule {
+    display: none;
+}
+
+.row.dst-rule.shown {
+    display: flex;
+}
+
+.row select,
+.row input[type="time"] {
+    padding: 2px;
+    margin: 1px;
+}
+
+.row input[type="time"] {
+    width: auto;
 }
 
 #brightness {

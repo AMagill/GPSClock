@@ -45,7 +45,7 @@ int64_t do_every_ms(alarm_id_t id, void *user_data)
 	Time_us time_us = Time_us(microseconds(clock_offset_us)) + microseconds(hw_time);
 
 	if (clock_offset_us > 0)
-		time_us += config.time_zone * 1h;
+		time_us += utc_offset(config.time_zone, time_us);
 	// We're setting up for the next millisecond, so we can just latch it when it's time to display
 	time_us += 1000us;
 	Time_Parts time = time_split(time_us);

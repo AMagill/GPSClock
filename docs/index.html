@@ -28,8 +28,36 @@
 		</div>
 
 		<div class="row">
-			<label for="timezone">Time zone (h)</label>
-			<input type="number" id="timezone" disabled>
+			<label for="tz-offset">UTC offset (h)</label>
+			<input type="number" id="tz-offset" step="0.25" min="-14" max="14" disabled>
+			<button type="button" id="tz-detect" disabled>Use this computer's</button>
+		</div>
+
+		<div class="row">
+			<label for="dst-preset">Daylight saving</label>
+			<select id="dst-preset" disabled>
+				<option value="none">None</option>
+				<option value="us">US &amp; Canada</option>
+				<option value="eu">Europe</option>
+				<option value="au">Australia (south-east)</option>
+				<option value="nz">New Zealand</option>
+				<option value="custom">Custom</option>
+			</select>
+		</div>
+
+		<div class="row dst-rule">
+			<label>Starts</label>
+			<span id="dst-start"></span>
+		</div>
+
+		<div class="row dst-rule">
+			<label>Ends</label>
+			<span id="dst-end"></span>
+		</div>
+
+		<div class="row dst-rule">
+			<label for="dst-amount">Shift (min)</label>
+			<input type="number" id="dst-amount" step="15" min="-180" max="180" disabled>
 		</div>
 
 		<div class="row">
@@ -46,6 +74,7 @@
 		</div>
 	</div>
 
+	<script src="js/TimeZone.js"></script>
 	<script src="js/ClockConfig.js"></script>
 	<script src="js/main.js"></script>
 

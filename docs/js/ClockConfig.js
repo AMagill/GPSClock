@@ -4,6 +4,7 @@ class ClockConfig {
 		this._chCommand  = null;
 		this._chTimeZone = null;
 		this._chBright   = null;
+		this._supportsTimeZone = false;
 		this._boundHandleChNotifyTime    = this._handleChNotifyTime.bind(this);
 		this._boundHandleChNotifyTimeAcc = this._handleChNotifyTimeAcc.bind(this);
 		this._boundHandleDisconnect      = this._handleDisconnect.bind(this);
@@ -42,6 +43,10 @@ class ClockConfig {
 		}
 	}
 
+	hasTimeZoneConfig() {
+		return this._supportsTimeZone;
+	}
+
 	async connect() {
 		this._log('Requesting devices...');
 
@@ -64,15 +69,21 @@ class ClockConfig {
 		this._log('Finding characteristics...');
 		this._chCommand  = await service.getCharacteristic('00000002-b0a0-475d-a2f4-a32cd026a911');
 		const chTime     = await service.getCharacteristic('00000003-b0a0-475d-a2f4-a32cd026a911');
-		this._chTimeZone = await service.getCharacteristic('00000004-b0a0-475d-a2f4-a32cd026a911');
+		this._chTimeZone = await this._tryGetCharacteristic(service, '0000000d-b0a0-475d-a2f4-a32cd026a911');
 		this._chBright   = await service.getCharacteristic('00000005-b0a0-475d-a2f4-a32cd026a911');
 		const chTimeAcc  = await service.getCharacteristic('00000006-b0a0-475d-a2f4-a32cd026a911');
+		this._supportsTimeZone = !!this._chTimeZone;
+		if (!this._supportsTimeZone) {
+			this._log('This clock\'s firmware predates time zone rules.  Update it to set the time zone.');
+		}
 
 		this._log('Retrieving values...');
 		const time       = new TextDecoder().decode(await chTime.readValue());
 		this._onGotValue('Time', time);
-		const timeZone   = (await this._chTimeZone.readValue()).getInt32(0, true);
-		this._onGotValue('TimeZone', timeZone);
+		if (this._supportsTimeZone) {
+			const timeZone = TimeZoneRules.parse(await this._chTimeZone.readValue());
+			this._onGotValue('TimeZone', timeZone);
+		}
 		const brightness = (await this._chBright  .readValue()).getInt8(0);
 		this._onGotValue('Brightness', brightness);
 
@@ -110,11 +121,12 @@ class ClockConfig {
 			return;
 		}
 
-		this._log('Setting ' + name + ' to ' + value);
+		this._log('Setting ' + name + ' to ' + JSON.stringify(value));
 		if (name === 'TimeZone') {
-			const buf = new ArrayBuffer(4);
-			new DataView(buf).setInt32(0, value, true);
-			await this._chTimeZone.writeValueWithoutResponse(buf);
+			if (!this._supportsTimeZone) {
+				return;
+			}
+			await this._chTimeZone.writeValueWithResponse(TimeZoneRules.pack(value));
 		} else if (name === 'Brightness') {
 			const buf = new ArrayBuffer(1);
 			new DataView(buf).setInt8(0, value);

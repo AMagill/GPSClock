@@ -12,42 +12,24 @@ extern uint32_t* __flash_binary_end;
 static const uint32_t config_flash_start = PICO_FLASH_SIZE_BYTES - FLASH_SECTOR_SIZE;
 static uint8_t* const config_flash_addr  = (uint8_t*)config_flash_start + XIP_BASE;
 
-template <typename C>
-struct BasicRecord
+struct Record
 {
 	uint32_t magic;
-	C        config;
-};
-using Record = BasicRecord<Config>;
-
-// The previous config format, from firmware that supported Wi-Fi
-struct ConfigV1
-{
-	static const uint32_t magic = 0x4b7a3e19;
-	int32_t time_zone;
-	uint8_t brightness;
-	char wifi_ssid[33];
-	char wifi_password[65];
-	int32_t pos_lat_e7;
-	int32_t pos_lon_e7;
-	int32_t pos_alt_cm;
-	uint8_t pos_valid;
+	Config   config;
 };
 
 static const int num_pages = FLASH_SECTOR_SIZE / FLASH_PAGE_SIZE;
 static const int records_per_page = FLASH_PAGE_SIZE / sizeof(Record);
 
-template <typename C>
-static BasicRecord<C>* find_last_record()
+static Record* find_last_record()
 {
-	using R = BasicRecord<C>;
-	R* last_record = nullptr;
+	Record* last_record = nullptr;
 	for (int ipage = 0; ipage < num_pages; ipage++)
 	{
-		R *page_records = (R*)(config_flash_addr + ipage * FLASH_PAGE_SIZE);
-		for (size_t irecord = 0; irecord < FLASH_PAGE_SIZE / sizeof(R); irecord++)
+		Record *page_records = (Record*)(config_flash_addr + ipage * FLASH_PAGE_SIZE);
+		for (int irecord = 0; irecord < records_per_page; irecord++)
 		{
-			if (page_records[irecord].magic == C::magic)
+			if (page_records[irecord].magic == Config::magic)
 				last_record = &page_records[irecord];  // Looks like a valid record, remember it
 			else
 				return last_record;  // No more valid records
@@ -58,19 +40,16 @@ static BasicRecord<C>* find_last_record()
 
 void config_read_from_flash(Config &config)
 {
-	// Default values
-	config.time_zone  = 0;
-	config.brightness = 64;
+	Record* last_record = find_last_record();
 
-	if (Record* last_record = find_last_record<Config>())
+	// Fill the configuration
+	if (last_record)
 		config = last_record->config;
-	else if (BasicRecord<ConfigV1>* old_record = find_last_record<ConfigV1>())
+	else
 	{
-		config.time_zone  = old_record->config.time_zone;
-		config.brightness = old_record->config.brightness;
-
-		// Rewriting erases the sector, since it's full of old records.  That also wipes the old Wi-Fi password.
-		config_write_to_flash(config);
+		// Default values
+		config.time_zone  = 0;
+		config.brightness = 64;
 	}
 }
 

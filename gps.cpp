@@ -7,6 +7,8 @@
 #include <chrono>
 #include <cstring>
 #include <span>
+#include <algorithm>
+#include <vector>
 
 // Queue of whole frames going out a UART, fed to it by interrupt
 class TxQueue
@@ -105,14 +107,19 @@ static TxQueue      gps_tx;   // To the GPS
 static TxQueue      host_tx;  // To the host, e.g. u-center
 static Framer       gps_rx;
 static Framer       host_rx;
-static uint64_t     clock_offset_us    = 0;
+static uint64_t     clock_offset_us    = 0;           // UTC minus hardware time, or 0 if we've never had UTC
 static uint64_t     last_pps_time_us   = 0;
-static uint64_t     last_msg_time_us   = 0;
-static int          last_correction_us = 0;
-static uint32_t     time_accuracy         = 0xFFFFFFFF;
-static bool         gps_has_lock = false;
-static bool         new_lock_position_available = false;
-static GpsLockPosition lock_position = {0, 0, 0};
+static uint64_t     last_msg_time_us   = 0;           // Last UBX-NAV-TIMEUTC of any quality
+static uint64_t     last_config_us     = 0;           // Last time we configured the receiver
+static uint64_t     offset_set_us      = 0;           // When clock_offset_us was last set
+static uint32_t     offset_accuracy_ns = 0xFFFFFFFF;  // Receiver's time accuracy then
+
+// How fast our own clock's accuracy degrades once we stop taking the receiver's time.
+// The Pico W's crystal is specified to 30 ppm; leave some margin.
+static constexpr uint64_t drift_ppm = 50;
+
+// How long without UBX-NAV-TIMEUTC before we assume the receiver lost its configuration
+static constexpr uint64_t config_timeout_us = 5'000'000;
 
 static std::pair<uint8_t, uint8_t> ubx_checksum(std::span<uint8_t> data)
 {
@@ -164,7 +171,7 @@ static void handle_ubx(std::span<uint8_t> msg)
 	if (cls == 0x01 && id == 0x21 && msg.size() == 20)  // UBX-NAV-TIMEUTC
 	{
 		skip_bytes<uint32_t>(msg);  // iTOW
-		time_accuracy  = read_bytes<uint32_t>(msg);
+		uint32_t t_acc = read_bytes<uint32_t>(msg);
 		int32_t  nano  = read_bytes<int32_t>(msg);
 		uint16_t dy    = read_bytes<uint16_t>(msg);
 		uint8_t  dm    = read_bytes<uint8_t>(msg);
@@ -174,17 +181,19 @@ static void handle_ubx(std::span<uint8_t> msg)
 		uint8_t  ts    = read_bytes<uint8_t>(msg);
 		uint8_t  valid = read_bytes<uint8_t>(msg);
 
-		if (!(valid & 0x04))
-		{	// Invalid UTC time
-			clock_offset_us = 0;
+		last_msg_time_us = hw_time_us;
+
+		// Keep our own time unless the receiver's is valid and at least as good.
+		// This rides out brief losses of fix without flapping the display resolution.
+		if (!(valid & 0x04) || t_acc > gps_get_time_accuracy_ns())
 			return;
-		}
 
 		// Assemble the time
 		using namespace std::chrono;
 		Time_us utc_time  = sys_days{year{dy} / month{dm} / day{dd}} + hours{th} + minutes{tm} + seconds{ts};
 		uint64_t old_offset = clock_offset_us;
-		last_msg_time_us    = hw_time_us;
+		offset_set_us       = hw_time_us;
+		offset_accuracy_ns  = t_acc;
 
 		// Check how long it's been since the last PPS pulse
 		if (hw_time_us - last_pps_time_us < 1'000'000)
@@ -198,46 +207,7 @@ static void handle_ubx(std::span<uint8_t> msg)
 			clock_offset_us = utc_time.time_since_epoch().count() - hw_time_us;
 		}
 
-		last_correction_us = clock_offset_us - old_offset;
-		printf("%+d\n", last_correction_us);
-	}
-	else if (cls == 0x01 && id == 0x07 && msg.size() >= 40)  // UBX-NAV-PVT
-	{
-		skip_bytes<uint32_t>(msg);  // iTOW
-		skip_bytes<uint16_t>(msg);  // year
-		skip_bytes<uint8_t>(msg);   // month
-		skip_bytes<uint8_t>(msg);   // day
-		skip_bytes<uint8_t>(msg);   // hour
-		skip_bytes<uint8_t>(msg);   // min
-		skip_bytes<uint8_t>(msg);   // sec
-		skip_bytes<uint8_t>(msg);   // valid
-		skip_bytes<uint32_t>(msg);  // tAcc
-		skip_bytes<int32_t>(msg);   // nano
-		uint8_t fix_type = read_bytes<uint8_t>(msg);
-		uint8_t flags = read_bytes<uint8_t>(msg);
-		skip_bytes<uint8_t>(msg);   // flags2
-		skip_bytes<uint8_t>(msg);   // numSV
-		int32_t lon = read_bytes<int32_t>(msg);
-		int32_t lat = read_bytes<int32_t>(msg);
-		skip_bytes<int32_t>(msg);   // height above ellipsoid
-		int32_t hmsl = read_bytes<int32_t>(msg);
-
-		bool fix_ok = (fix_type >= 3) && (flags & 0x01);
-		if (fix_ok)
-		{
-			if (!gps_has_lock)
-			{
-				lock_position.lat_e7 = lat;
-				lock_position.lon_e7 = lon;
-				lock_position.alt_mm = hmsl;
-				new_lock_position_available = true;
-			}
-			gps_has_lock = true;
-		}
-		else
-		{
-			gps_has_lock = false;
-		}
+		printf("%+d\n", static_cast<int>(clock_offset_us - old_offset));
 	}
 }
 
@@ -290,7 +260,7 @@ static void gps_send_ubx(uint8_t cls, uint8_t id, std::span<const uint8_t> paylo
 	std::vector<uint8_t> buf(8 + payload.size());
 	auto frame = ubx_frame(cls, id, payload, buf);
 
-	// This may be called from the lwIP background IRQ, which the UART IRQ outranks, so it's OK to wait
+	// Only called from thread context, so it's OK to wait for the UART IRQ to drain the queue
 	while (!gps_tx.try_push(frame))
 		tight_loop_contents();
 }
@@ -317,11 +287,6 @@ static void host_out_chars(const char* buf, int len)
 }
 
 static stdio_driver_t host_stdio = { .out_chars = host_out_chars };
-
-static void gps_send_ubx(uint8_t cls, uint8_t id, std::initializer_list<uint8_t> payload)
-{
-	gps_send_ubx(cls, id, std::span<const uint8_t>(payload.begin(), payload.size()));
-}
 
 void gps_init_io(uart_inst_t* uart, uint baud, uint rx_pin, uint tx_pin)
 {
@@ -353,42 +318,48 @@ void gps_init_host_port(uart_inst_t* host_uart)
 	uart_set_irqs_enabled(host_uart, true, false);
 }
 
+// Builds a UBX-CFG-VALSET message
+class ValSet
+{
+public:
+	ValSet& set(uint32_t key, uint64_t value)
+	{
+		static constexpr uint8_t sizes[8] = {0, 1, 1, 2, 4, 8, 0, 0};  // From the key's size field
+		for (int i = 0; i < 4; i++)
+			payload.push_back(key >> (8 * i));
+		for (int i = 0; i < sizes[(key >> 28) & 7]; i++)
+			payload.push_back(value >> (8 * i));
+		return *this;
+	}
+
+	void send() { gps_send_ubx(0x06, 0x8a, payload); }
+
+private:
+	std::vector<uint8_t> payload = {
+		0x00,        // Version
+		0x01 | 0x02, // Layers: RAM, and battery-backed RAM in case the receiver resets on its own
+		0x00, 0x00,  // Reserved
+	};
+};
+
 void gps_init_comms()
 {
-	gps_send_ubx(0x06, 0x01, {0xF0, 0x00, 0x00});  // UBX-CFG-MSG: GGA off
-	gps_send_ubx(0x06, 0x01, {0xF0, 0x01, 0x00});  // UBX-CFG-MSG: GLL off
-	gps_send_ubx(0x06, 0x01, {0xF0, 0x02, 0x00});  // UBX-CFG-MSG: GSA off
-	gps_send_ubx(0x06, 0x01, {0xF0, 0x03, 0x00});  // UBX-CFG-MSG: GSV off
-	gps_send_ubx(0x06, 0x01, {0xF0, 0x04, 0x00});  // UBX-CFG-MSG: RMC off
-	gps_send_ubx(0x06, 0x01, {0xF0, 0x05, 0x00});  // UBX-CFG-MSG: VTG off
-	gps_send_ubx(0x06, 0x01, {0x01, 0x21, 0x01});  // UBX-CFG-MSG: UBX-NAV-TIMEUTC 1Hz
-	gps_send_ubx(0x06, 0x01, {0x01, 0x07, 0x01});  // UBX-CFG-MSG: UBX-NAV-PVT 1Hz
-#if 0
-	gps_send_ubx(0x06, 0x01, {0x01, 0x35, 0x01});  // UBX-CFG-MSG: UBX-NAV-SAT 1Hz  (Debug satellite info)
-	gps_send_ubx(0x06, 0x01, {0x01, 0x43, 0x01});  // UBX-CFG-MSG: UBX-NAV-SIG 1Hz  (Debug satellite signal)
-#endif
-	gps_send_ubx(0x06, 0x31, {                     // UBX-CFG-TP5:
-			0x00,        // TIMEPULSE                 0
-			0x01,        // Message version           1 
-			0x00, 0x00,  // Reserved
-			0x00, 0x00,  // Antenna cable delay       0 ns
-			0x00, 0x00,  // RF group delay            0 ns
-			 1, 0, 0, 0, // Frequency                 1 Hz
-			 1, 0, 0, 0, // Locked frequency          1 Hz
-			10, 0, 0, 0, // Pulse length             10 us
-			10, 0, 0, 0, // Locked pulse length      10 us
-			 0, 0, 0, 0, // User configurable delay   0 ns
-			             // Flags:  (Bits 0-7)
-			 1<<0 |      //   Active
-			 1<<1 |      //   Locked to GPS time
-			 1<<3 |      //   Frequency units Hz
-			 1<<4 |      //   Time units us
-			 1<<5 |      //   Align to top of second
-			 1<<6,       //   Rising edge
-			             // Flags:  (Bits 8-15)
-			 1<<3,       //   Can lose sync
-			 0, 0,       // Flags;  (Bits 16-31 unused)
-	});
+	last_config_us = to_us_since_boot(get_absolute_time());
+	ValSet()
+		.set(0x10740002, 0)          // CFG-UART1OUTPROT-NMEA: Off
+		.set(0x2091005c, 1)          // CFG-MSGOUT-UBX_NAV_TIMEUTC_UART1: Every epoch
+		.set(0x10230001, 1)          // CFG-ANA-USE_ANA: AssistNow Autonomous on
+		.set(0x10050007, 1)          // CFG-TP-TP1_ENA: Time pulse on
+		.set(0x20050023, 0)          // CFG-TP-PULSE_DEF: Period
+		.set(0x40050002, 1'000'000)  // CFG-TP-PERIOD_TP1: 1 s
+		.set(0x20050030, 1)          // CFG-TP-PULSE_LENGTH_DEF: Length
+		.set(0x40050004, 10)         // CFG-TP-LEN_TP1: 10 us
+		.set(0x10050009, 0)          // CFG-TP-USE_LOCKED_TP1: Same pulse whether locked or not
+		.set(0x10050008, 1)          // CFG-TP-SYNC_GNSS_TP1: Sync to GNSS time
+		.set(0x2005000c, 0)          // CFG-TP-TIMEGRID_TP1: UTC
+		.set(0x1005000a, 1)          // CFG-TP-ALIGN_TO_TOW_TP1: Top of second
+		.set(0x1005000b, 1)          // CFG-TP-POL_TP1: Rising edge
+		.send();
 }
 
 uint64_t gps_get_clock_offset_us()
@@ -398,97 +369,25 @@ uint64_t gps_get_clock_offset_us()
 
 uint32_t gps_get_time_accuracy_ns()
 {
-	return time_accuracy;
+	if (clock_offset_us == 0)
+		return 0xFFFFFFFF;
+	uint64_t elapsed_us = to_us_since_boot(get_absolute_time()) - offset_set_us;
+	uint64_t accuracy_ns = offset_accuracy_ns + elapsed_us * drift_ppm / 1000;
+	return std::min<uint64_t>(accuracy_ns, 0xFFFFFFFF);
+}
+
+void gps_tick()
+{
+	// The receiver forgets its configuration if it resets on its own, so watch for that
+	uint64_t now_us = to_us_since_boot(get_absolute_time());
+	if (now_us - last_msg_time_us > config_timeout_us && now_us - last_config_us > config_timeout_us)
+	{
+		printf("No UBX-NAV-TIMEUTC from GPS, configuring it\n");
+		gps_init_comms();
+	}
 }
 
 void gps_on_pps()
 {
 	last_pps_time_us = to_us_since_boot(get_absolute_time());
-}
-
-void gps_init_time(Time_us utc_time, uint32_t accuracy_ns)
-{
-	using namespace std::chrono;
-	Time_Parts utc_parts = time_split(utc_time);
-	uint64_t epoch_us = utc_time.time_since_epoch().count();
-	uint32_t subsec_us = static_cast<uint32_t>(epoch_us % 1'000'000ull);
-	uint32_t subsec_ns = subsec_us * 1000u;
-
-	uint16_t acc_sec = static_cast<uint16_t>(accuracy_ns / 1'000'000'000u);
-	uint32_t acc_ns = accuracy_ns % 1'000'000'000u;
-
-	std::array<uint8_t, 24> payload = {
-		0x10,  // Type: UBX-MGA-INI-TIME_UTC
-		0x00,  // Version
-		0x00,  // Don't use reference pulse
-		18,    // Leap seconds since 1980
-		static_cast<uint8_t>(utc_parts.year & 0xFF),
-		static_cast<uint8_t>((utc_parts.year >> 8) & 0xFF),
-		static_cast<uint8_t>(utc_parts.month),
-		static_cast<uint8_t>(utc_parts.day),
-		static_cast<uint8_t>(utc_parts.hour),
-		static_cast<uint8_t>(utc_parts.minute),
-		static_cast<uint8_t>(utc_parts.second),
-		0x00,  // bitfield0
-		static_cast<uint8_t>(subsec_ns & 0xFF),
-		static_cast<uint8_t>((subsec_ns >> 8) & 0xFF),
-		static_cast<uint8_t>((subsec_ns >> 16) & 0xFF),
-		static_cast<uint8_t>((subsec_ns >> 24) & 0xFF),
-		static_cast<uint8_t>(acc_sec & 0xFF),
-		static_cast<uint8_t>((acc_sec >> 8) & 0xFF),
-		0x00, 0x00,  // Reserved
-		static_cast<uint8_t>(acc_ns & 0xFF),
-		static_cast<uint8_t>((acc_ns >> 8) & 0xFF),
-		static_cast<uint8_t>((acc_ns >> 16) & 0xFF),
-		static_cast<uint8_t>((acc_ns >> 24) & 0xFF),
-	};
-
-	gps_send_ubx(0x13, 0x40, payload);
-}
-
-void gps_init_position(int32_t lat_e7, int32_t lon_e7, int32_t alt_cm, uint32_t accuracy_cm)
-{
-	std::array<uint8_t, 20> payload = {
-		0x01,  // Type: UBX-MGA-INI-POS_LLH
-		0x00,  // Version
-		0x00, 0x00,  // Reserved
-		static_cast<uint8_t>(lat_e7 & 0xFF),
-		static_cast<uint8_t>((lat_e7 >> 8) & 0xFF),
-		static_cast<uint8_t>((lat_e7 >> 16) & 0xFF),
-		static_cast<uint8_t>((lat_e7 >> 24) & 0xFF),
-		static_cast<uint8_t>(lon_e7 & 0xFF),
-		static_cast<uint8_t>((lon_e7 >> 8) & 0xFF),
-		static_cast<uint8_t>((lon_e7 >> 16) & 0xFF),
-		static_cast<uint8_t>((lon_e7 >> 24) & 0xFF),
-		static_cast<uint8_t>(alt_cm & 0xFF),
-		static_cast<uint8_t>((alt_cm >> 8) & 0xFF),
-		static_cast<uint8_t>((alt_cm >> 16) & 0xFF),
-		static_cast<uint8_t>((alt_cm >> 24) & 0xFF),
-		static_cast<uint8_t>(accuracy_cm & 0xFF),
-		static_cast<uint8_t>((accuracy_cm >> 8) & 0xFF),
-		static_cast<uint8_t>((accuracy_cm >> 16) & 0xFF),
-		static_cast<uint8_t>((accuracy_cm >> 24) & 0xFF),
-	};
-
-	gps_send_ubx(0x13, 0x40, payload);
-}
-
-bool gps_take_new_lock_position(GpsLockPosition& position)
-{
-	if (!new_lock_position_available)
-		return false;
-
-	position = lock_position;
-	new_lock_position_available = false;
-	return true;
-}
-
-bool gps_has_fix()
-{
-	return gps_has_lock;
-}
-
-void gps_send_ephemeris(std::span<const uint8_t> mga_gps_eph)
-{
-	gps_send_ubx(0x13, 0x00, mga_gps_eph);  // UBX-MGA-GPS-EPH
 }

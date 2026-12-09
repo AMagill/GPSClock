@@ -19,12 +19,6 @@
 #define CH_TIME_ZONE     ATT_CHARACTERISTIC_00000004_B0A0_475D_A2F4_A32CD026A911_01_VALUE_HANDLE
 #define CH_BRIGHT        ATT_CHARACTERISTIC_00000005_B0A0_475D_A2F4_A32CD026A911_01_VALUE_HANDLE
 #define CH_TIME_ACC      ATT_CHARACTERISTIC_00000006_B0A0_475D_A2F4_A32CD026A911_01_VALUE_HANDLE
-#define CH_WIFI_SSID     ATT_CHARACTERISTIC_00000007_B0A0_475D_A2F4_A32CD026A911_01_VALUE_HANDLE
-#define CH_WIFI_PASS     ATT_CHARACTERISTIC_00000008_B0A0_475D_A2F4_A32CD026A911_01_VALUE_HANDLE
-#define CH_POS_LAT       ATT_CHARACTERISTIC_00000009_B0A0_475D_A2F4_A32CD026A911_01_VALUE_HANDLE
-#define CH_POS_LON       ATT_CHARACTERISTIC_0000000A_B0A0_475D_A2F4_A32CD026A911_01_VALUE_HANDLE
-#define CH_POS_ALT       ATT_CHARACTERISTIC_0000000B_B0A0_475D_A2F4_A32CD026A911_01_VALUE_HANDLE
-#define CH_POS_VALID     ATT_CHARACTERISTIC_0000000C_B0A0_475D_A2F4_A32CD026A911_01_VALUE_HANDLE
 
 extern Config config;
 
@@ -44,32 +38,6 @@ static hci_con_handle_t con_handle;
 static uint8_t current_time[19] = {0};  // "YYYY-MM-DD hh:mm:ss"
 static uint32_t time_acc = 0xFFFFFFFF;
 static std::function<void(BLECommand)> command_cb;
-
-static size_t bounded_strlen(const char* str, size_t max_len)
-{
-	for (size_t i = 0; i < max_len; ++i)
-	{
-		if (str[i] == '\0')
-			return i;
-	}
-	return max_len;
-}
-
-static void write_string_value(char* dst, size_t dst_size, uint16_t offset, uint8_t* buffer, uint16_t buffer_size)
-{
-	if (dst_size == 0)
-		return;
-
-	if (offset == 0)
-		memset(dst, 0, dst_size);
-
-	if (offset >= dst_size - 1)
-		return;
-
-	size_t write_len = std::min<size_t>(buffer_size, dst_size - 1 - offset);
-	memcpy(dst + offset, buffer, write_len);
-	dst[offset + write_len] = '\0';
-}
 
 static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packet, uint16_t size) 
 {
@@ -134,18 +102,6 @@ static uint16_t att_read_callback(hci_con_handle_t connection_handle, uint16_t a
 			return att_read_callback_handle_little_endian_32(config.time_zone, offset, buffer, buffer_size);
 		case CH_BRIGHT:
 			return att_read_callback_handle_byte(config.brightness, offset, buffer, buffer_size);
-		case CH_WIFI_SSID:
-			return att_read_callback_handle_blob((const uint8_t*)config.wifi_ssid, bounded_strlen(config.wifi_ssid, sizeof(config.wifi_ssid)), offset, buffer, buffer_size);
-		case CH_WIFI_PASS:
-			return att_read_callback_handle_blob((const uint8_t*)config.wifi_password, bounded_strlen(config.wifi_password, sizeof(config.wifi_password)), offset, buffer, buffer_size);
-		case CH_POS_LAT:
-			return att_read_callback_handle_little_endian_32(config.pos_lat_e7, offset, buffer, buffer_size);
-		case CH_POS_LON:
-			return att_read_callback_handle_little_endian_32(config.pos_lon_e7, offset, buffer, buffer_size);
-		case CH_POS_ALT:
-			return att_read_callback_handle_little_endian_32(config.pos_alt_cm, offset, buffer, buffer_size);
-		case CH_POS_VALID:
-			return att_read_callback_handle_byte(config.pos_valid, offset, buffer, buffer_size);
 		}
 
 		return 0;
@@ -180,24 +136,6 @@ static int att_write_callback(hci_con_handle_t connection_handle, uint16_t att_h
 			break;
 		case CH_BRIGHT:
 			config.brightness = buffer[0];
-			break;
-		case CH_WIFI_SSID:
-			write_string_value(config.wifi_ssid, sizeof(config.wifi_ssid), offset, buffer, buffer_size);
-			break;
-		case CH_WIFI_PASS:
-			write_string_value(config.wifi_password, sizeof(config.wifi_password), offset, buffer, buffer_size);
-			break;
-		case CH_POS_LAT:
-			config.pos_lat_e7 = little_endian_read_32(buffer, 0);
-			break;
-		case CH_POS_LON:
-			config.pos_lon_e7 = little_endian_read_32(buffer, 0);
-			break;
-		case CH_POS_ALT:
-			config.pos_alt_cm = little_endian_read_32(buffer, 0);
-			break;
-		case CH_POS_VALID:
-			config.pos_valid = buffer[0] ? 1 : 0;
 			break;
 		}
 

@@ -44,9 +44,6 @@ target_sources(GPSClock PRIVATE
   display.cpp
   ble.cpp
   config.cpp
-  ntp_client.cpp
-  ephemeris.cpp
-  wifi.cpp
   time.cpp
 )
 
@@ -63,7 +60,7 @@ target_link_libraries(GPSClock
   hardware_i2c
   pico_btstack_ble
   pico_btstack_cyw43
-  pico_cyw43_arch_lwip_threadsafe_background
+  pico_cyw43_arch_none
 )
 
 # Add the standard include files to the build
@@ -72,10 +69,6 @@ target_include_directories(GPSClock PRIVATE
 )
 
 pico_btstack_make_gatt_header(GPSClock PRIVATE "${CMAKE_CURRENT_LIST_DIR}/ble_config.gatt")
-
-target_compile_definitions(GPSClock PRIVATE
-  CYW43_LWIP=1
-)
 
 set(BTSTACK_ROOT ${PICO_SDK_PATH}/lib/btstack)
 
